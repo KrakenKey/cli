@@ -43,6 +43,9 @@ type TlsCert struct {
 	RenewalFailedAt *time.Time `json:"renewalFailedAt,omitempty"`
 	CreatedAt       time.Time  `json:"createdAt"`
 	UserID          string     `json:"userId"`
+	// RequestedNames holds the names of a certificate created without a
+	// CSR (status awaiting_csr). Older APIs never send it.
+	RequestedNames []string `json:"requestedNames,omitempty"`
 }
 
 // ParsedCsr is the server-parsed representation of the submitted CSR.

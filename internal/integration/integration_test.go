@@ -19,9 +19,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/krakenkey/cli/internal/account"
 	"github.com/krakenkey/cli/internal/api"
 	"github.com/krakenkey/cli/internal/auth"
-	"github.com/krakenkey/cli/internal/account"
 	"github.com/krakenkey/cli/internal/cert"
 	"github.com/krakenkey/cli/internal/csr"
 	"github.com/krakenkey/cli/internal/domain"

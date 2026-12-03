@@ -6,6 +6,17 @@ Notable changes to the KrakenKey CLI. Format follows [Keep a Changelog](https://
 
 ## [Unreleased]
 
+### Changed
+- New private keys default to ECDSA P-384 (`ecdsa-p384`) instead of P-256, for `cert issue --key-type` and the new `cert renew --new-key`. The NSA's December 2026 post-quantum advisory lists only P-384 and P-521 as curves to keep using for ECDSA and ECDH; P-384 is the default as a precaution until post-quantum certificates are available. P-256 still works with `--key-type ecdsa-p256`. Existing certificates keep their key: renewals reuse the stored CSR until the certificate is rotated with `cert renew --new-key` or issued again. P-384 CSRs are signed with ECDSA SHA-384. See "Moving to P-384" in the README.
+- `cert issue` sets `0600` on an existing key file it overwrites. Before, a file that already existed kept its permissions.
+
+### Added
+- `rsa-3072` key type for `cert issue --key-type` and `cert renew --new-key --key-type`.
+- `cert renew <id> --new-key --wait` renews a certificate with a newly generated private key, so an existing certificate can move to P-384 (or another key type) without issuing a new one. Renewals don't count toward the monthly or total certificate limits. The CSR has the same names as the current certificate, taken from its stored CSR, and is sent in the renew request (`POST /certs/tls/:id/renew` with `csrPem`). The new key is written to `<key-out>.pending` (`0600`) and moved over `--key-out` (default `./<cn>.key`), together with the certificate, chain, full chain and CSR (`--csr-out`, default `./<cn>.csr`), only after the renewal succeeded and the certificate is checked to use it; each file is written to a temporary file first and renamed into place. If the renewal is refused, not due (`--if-due`) or fails while KrakenKey keeps the current certificate, the new key is removed and no file changes. If the wait times out, the answer is lost, or the certificate ends `failed` (KrakenKey keeps the new CSR), the pending key is kept and running the same command again finishes the rotation. `--new-key` requires `--wait`; `--key-type`, `--key-out` and `--csr-out` are only accepted with `--new-key`. With `--if-due`, a renewal that is already running does not use the new key: the new key is dropped and that renewal's certificate is saved only if it uses the key already at `--key-out`.
+
+### Documentation
+- README: the Scheduled renewals section said every renewal counts against the monthly certificate limit and gave a 5-day window for the free plan. Renewals don't count toward that limit, and the Starter window is 10 days.
+
 ---
 
 ## [v0.8.2] — 2026-10-14
