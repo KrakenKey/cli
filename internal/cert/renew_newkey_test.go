@@ -844,7 +844,7 @@ func TestRenewNewKey_JSONOutputsCertificate(t *testing.T) {
 		t.Fatalf("RunRenew: %v", err)
 	}
 	var got api.TlsCert
-	if err := json.Unmarshal([]byte(out.String()), &got); err != nil {
+	if err := json.Unmarshal(out.Bytes(), &got); err != nil {
 		t.Fatalf("stdout is not one JSON object: %v\n%s", err, out.String())
 	}
 	if got.ID != 42 || got.Status != "issued" {
