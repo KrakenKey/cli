@@ -1,9 +1,11 @@
 package csr_test
 
 import (
+	"crypto/rsa"
 	"crypto/x509"
 	"encoding/pem"
 	"net"
+	"strings"
 	"testing"
 
 	"github.com/krakenkey/cli/internal/csr"
@@ -16,6 +18,7 @@ func TestGenerate_AllKeyTypes(t *testing.T) {
 		wantSize    int
 	}{
 		{csr.KeyTypeRSA2048, "RSA", 2048},
+		{csr.KeyTypeRSA3072, "RSA", 3072},
 		{csr.KeyTypeRSA4096, "RSA", 4096},
 		{csr.KeyTypeECDSAP256, "ECDSA", 256},
 		{csr.KeyTypeECDSAP384, "ECDSA", 384},
@@ -174,5 +177,61 @@ func TestGenerate_InvalidKeyType(t *testing.T) {
 	_, err := csr.Generate("rsa-1024", csr.Subject{CommonName: "example.com"}, nil)
 	if err == nil {
 		t.Error("expected error for invalid key type, got nil")
+	}
+}
+
+func TestDefaultKeyTypeIsP384(t *testing.T) {
+	if csr.DefaultKeyType != csr.KeyTypeECDSAP384 {
+		t.Fatalf("DefaultKeyType = %q, want %q", csr.DefaultKeyType, csr.KeyTypeECDSAP384)
+	}
+	result, err := csr.Generate(csr.DefaultKeyType, csr.Subject{CommonName: "example.com"}, nil)
+	if err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	block, _ := pem.Decode(result.CSRPem)
+	parsed, err := x509.ParseCertificateRequest(block.Bytes)
+	if err != nil {
+		t.Fatalf("parse CSR: %v", err)
+	}
+	if parsed.SignatureAlgorithm != x509.ECDSAWithSHA384 {
+		t.Errorf("signature algorithm = %v, want ECDSA with SHA-384", parsed.SignatureAlgorithm)
+	}
+}
+
+func TestGenerate_RSA3072Modulus(t *testing.T) {
+	result, err := csr.Generate(csr.KeyTypeRSA3072, csr.Subject{CommonName: "example.com"}, nil)
+	if err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	block, _ := pem.Decode(result.CSRPem)
+	parsed, err := x509.ParseCertificateRequest(block.Bytes)
+	if err != nil {
+		t.Fatalf("parse CSR: %v", err)
+	}
+	pub, ok := parsed.PublicKey.(*rsa.PublicKey)
+	if !ok {
+		t.Fatalf("public key is %T, want *rsa.PublicKey", parsed.PublicKey)
+	}
+	if bits := pub.N.BitLen(); bits != 3072 {
+		t.Errorf("modulus = %d bits, want 3072", bits)
+	}
+	if parsed.SignatureAlgorithm != x509.SHA256WithRSA {
+		t.Errorf("signature algorithm = %v, want SHA-256 with RSA", parsed.SignatureAlgorithm)
+	}
+}
+
+func TestValidKeyType(t *testing.T) {
+	for _, k := range []string{"ecdsa-p256", "ecdsa-p384", "rsa-2048", "rsa-3072", "rsa-4096"} {
+		if !csr.ValidKeyType(k) {
+			t.Errorf("ValidKeyType(%q) = false, want true", k)
+		}
+	}
+	for _, k := range []string{"", "rsa-1024", "ecdsa-p521", "ed25519", "ECDSA-P384"} {
+		if csr.ValidKeyType(k) {
+			t.Errorf("ValidKeyType(%q) = true, want false", k)
+		}
+	}
+	if err := csr.UnsupportedKeyTypeError("rsa-1024"); !strings.Contains(err.Error(), "rsa-3072") {
+		t.Errorf("error %q should list rsa-3072", err)
 	}
 }

@@ -15,7 +15,7 @@ import (
 type IssueOptions struct {
 	Domain       string
 	SANs         []string
-	KeyType      string // "ecdsa-p256" by default
+	KeyType      string // csr.DefaultKeyType ("ecdsa-p384") when empty
 	Org          string
 	OU           string
 	Locality     string
@@ -37,7 +37,7 @@ type IssueOptions struct {
 func RunIssue(ctx context.Context, client *api.Client, printer *output.Printer, opts IssueOptions) error {
 	keyType := opts.KeyType
 	if keyType == "" {
-		keyType = csr.KeyTypeECDSAP256
+		keyType = csr.DefaultKeyType
 	}
 
 	keyOut := opts.KeyOut
@@ -63,9 +63,9 @@ func RunIssue(ctx context.Context, client *api.Client, printer *output.Printer, 
 		return fmt.Errorf("generate CSR: %w", err)
 	}
 
-	// Write private key with restricted permissions — never sent to the API.
-	if err := os.WriteFile(keyOut, result.PrivateKeyPem, 0o600); err != nil {
-		return fmt.Errorf("write private key: %w", err)
+	// Write private key with restricted permissions; it is never sent to the API.
+	if err := writePrivateKey(keyOut, result.PrivateKeyPem); err != nil {
+		return err
 	}
 	printer.Info("Private key saved to %s", keyOut)
 

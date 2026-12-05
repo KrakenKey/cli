@@ -222,7 +222,15 @@ type RenewOptions struct {
 	// IfDue asks the API to renew only when the certificate is inside the
 	// plan's renewal window. Requires an API that supports ?ifDue=true;
 	// older APIs ignore it and renew anyway.
-	IfDue        bool
+	IfDue bool
+	// NewKey renews with a CSR for a newly generated private key instead of
+	// the stored CSR, and installs the key at KeyOut together with the
+	// renewed certificate once the renewal succeeded. Requires Wait. See
+	// runRenewNewKey.
+	NewKey       bool
+	KeyType      string // with NewKey: key type, csr.DefaultKeyType when empty
+	KeyOut       string // with NewKey: private key path, default: ./<cn>.key
+	CSROut       string // with NewKey: CSR path, default: ./<cn>.csr
 	Wait         bool
 	PollInterval time.Duration
 	PollTimeout  time.Duration
@@ -235,8 +243,12 @@ type RenewOptions struct {
 // that is already renewing is not renewed again, but with opts.Wait the
 // command waits for that renewal like one it started.
 func RunRenew(ctx context.Context, client *api.Client, printer *output.Printer, id int, opts RenewOptions) error {
+	if opts.NewKey {
+		return runRenewNewKey(ctx, client, printer, id, opts)
+	}
+
 	sent := time.Now()
-	resp, err := client.RenewCert(ctx, id, opts.IfDue)
+	resp, err := client.RenewCert(ctx, id, opts.IfDue, "")
 	if err != nil {
 		return err
 	}
