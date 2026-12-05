@@ -205,13 +205,22 @@ func (c *Client) UpdateCert(ctx context.Context, id int, autoRenew *bool) (*TlsC
 // when the certificate is inside the plan's renewal window and otherwise
 // answers with skipped=true. Any 2xx status is success; callers branch on
 // RenewResponse.WasSkipped, not on the status code.
-func (c *Client) RenewCert(ctx context.Context, id int, ifDue bool) (*RenewResponse, error) {
+//
+// A non-empty csrPem is sent as the request body: the API renews with that
+// CSR (usually for a new private key) and stores it in place of the old one.
+// Its names must match the certificate's. The API does not store it when
+// ifDue skips the renewal.
+func (c *Client) RenewCert(ctx context.Context, id int, ifDue bool, csrPem string) (*RenewResponse, error) {
 	path := "/certs/tls/" + strconv.Itoa(id) + "/renew"
 	if ifDue {
 		path += "?ifDue=true"
 	}
+	var body any
+	if csrPem != "" {
+		body = map[string]string{"csrPem": csrPem}
+	}
 	var rr RenewResponse
-	serverTime, err := c.doDated(ctx, http.MethodPost, path, nil, &rr)
+	serverTime, err := c.doDated(ctx, http.MethodPost, path, body, &rr)
 	if err != nil {
 		return nil, err
 	}

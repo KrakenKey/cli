@@ -12,15 +12,41 @@ import (
 	"encoding/pem"
 	"fmt"
 	"net"
+	"strings"
 )
 
 // Supported key types.
 const (
 	KeyTypeRSA2048   = "rsa-2048"
+	KeyTypeRSA3072   = "rsa-3072"
 	KeyTypeRSA4096   = "rsa-4096"
 	KeyTypeECDSAP256 = "ecdsa-p256"
 	KeyTypeECDSAP384 = "ecdsa-p384"
 )
+
+// DefaultKeyType is the key type used when none is given. P-384 is one of
+// the two curves (with P-521) that the NSA's December 2026 post-quantum
+// advisory lists for ECDSA, so it is the default as a precaution.
+const DefaultKeyType = KeyTypeECDSAP384
+
+// KeyTypes lists the supported key types in the order they are shown in help
+// text and error messages.
+var KeyTypes = []string{KeyTypeECDSAP384, KeyTypeECDSAP256, KeyTypeRSA2048, KeyTypeRSA3072, KeyTypeRSA4096}
+
+// ValidKeyType reports whether keyType is one Generate supports.
+func ValidKeyType(keyType string) bool {
+	for _, k := range KeyTypes {
+		if k == keyType {
+			return true
+		}
+	}
+	return false
+}
+
+// UnsupportedKeyTypeError is the error for a key type Generate does not support.
+func UnsupportedKeyTypeError(keyType string) error {
+	return fmt.Errorf("unsupported key type %q: use %s", keyType, strings.Join(KeyTypes, ", "))
+}
 
 // Subject holds the CSR subject fields.
 type Subject struct {
@@ -37,7 +63,7 @@ type Result struct {
 	CSRPem        []byte // PEM-encoded CERTIFICATE REQUEST
 	PrivateKeyPem []byte // PEM-encoded PKCS#8 PRIVATE KEY
 	KeyType       string // "RSA" or "ECDSA"
-	KeySize       int    // 2048, 4096, 256, or 384
+	KeySize       int    // 2048, 3072, 4096, 256, or 384
 }
 
 // Generate creates a private key and CSR for the given key type, subject, and SANs.
@@ -45,9 +71,9 @@ type Result struct {
 // The private key is encoded as PKCS#8 PEM.
 func Generate(keyType string, subject Subject, sans []string) (*Result, error) {
 	var (
-		privKey     any
-		resultType  string
-		resultSize  int
+		privKey    any
+		resultType string
+		resultSize int
 	)
 
 	switch keyType {
@@ -57,6 +83,12 @@ func Generate(keyType string, subject Subject, sans []string) (*Result, error) {
 			return nil, fmt.Errorf("generate RSA-2048 key: %w", err)
 		}
 		privKey, resultType, resultSize = k, "RSA", 2048
+	case KeyTypeRSA3072:
+		k, err := rsa.GenerateKey(rand.Reader, 3072)
+		if err != nil {
+			return nil, fmt.Errorf("generate RSA-3072 key: %w", err)
+		}
+		privKey, resultType, resultSize = k, "RSA", 3072
 	case KeyTypeRSA4096:
 		k, err := rsa.GenerateKey(rand.Reader, 4096)
 		if err != nil {
@@ -76,7 +108,7 @@ func Generate(keyType string, subject Subject, sans []string) (*Result, error) {
 		}
 		privKey, resultType, resultSize = k, "ECDSA", 384
 	default:
-		return nil, fmt.Errorf("unsupported key type %q — use rsa-2048, rsa-4096, ecdsa-p256, or ecdsa-p384", keyType)
+		return nil, UnsupportedKeyTypeError(keyType)
 	}
 
 	pkixSubject := pkix.Name{CommonName: subject.CommonName}

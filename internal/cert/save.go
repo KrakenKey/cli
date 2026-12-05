@@ -27,31 +27,47 @@ func saveIssuedCert(ctx context.Context, client *api.Client, printer *output.Pri
 		return nil
 	}
 
-	certOut := paths.Out
-	if certOut == "" {
-		certOut = base + ".crt"
-	}
-	chainOut := paths.ChainOut
-	if chainOut == "" {
-		chainOut = base + ".chain.crt"
-	}
-	fullchainOut := paths.FullchainOut
-	if fullchainOut == "" {
-		fullchainOut = base + ".fullchain.crt"
-	}
-
-	if err := os.WriteFile(certOut, []byte(c.CrtPem), 0o644); err != nil {
+	resolved := paths.withDefaults(base)
+	if err := os.WriteFile(resolved.Out, []byte(c.CrtPem), 0o644); err != nil {
 		return fmt.Errorf("write certificate: %w", err)
 	}
-	printer.Info("Certificate saved to %s", certOut)
+	printer.Info("Certificate saved to %s", resolved.Out)
 
 	return saveChainFiles(ctx, client, printer, c, chainOutputs{
-		CertOut:            certOut,
-		ChainOut:           chainOut,
-		FullchainOut:       fullchainOut,
+		CertOut:            resolved.Out,
+		ChainOut:           resolved.ChainOut,
+		FullchainOut:       resolved.FullchainOut,
 		ChainRequested:     paths.ChainOut != "",
 		FullchainRequested: paths.FullchainOut != "",
 	})
+}
+
+// withDefaults fills in the default ./<base>.crt, ./<base>.chain.crt and
+// ./<base>.fullchain.crt for empty paths.
+func (p certOutputs) withDefaults(base string) certOutputs {
+	if p.Out == "" {
+		p.Out = base + ".crt"
+	}
+	if p.ChainOut == "" {
+		p.ChainOut = base + ".chain.crt"
+	}
+	if p.FullchainOut == "" {
+		p.FullchainOut = base + ".fullchain.crt"
+	}
+	return p
+}
+
+// writePrivateKey writes a PEM private key readable only by the owner. The
+// mode is set explicitly so that an existing file with broader permissions
+// is tightened too (os.WriteFile keeps the mode of an existing file).
+func writePrivateKey(path string, pemData []byte) error {
+	if err := os.WriteFile(path, pemData, 0o600); err != nil {
+		return fmt.Errorf("write private key: %w", err)
+	}
+	if err := os.Chmod(path, 0o600); err != nil {
+		return fmt.Errorf("set private key permissions: %w", err)
+	}
+	return nil
 }
 
 // applyAutoRenew sets the auto-renew preference on a newly submitted

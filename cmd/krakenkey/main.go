@@ -18,6 +18,7 @@ import (
 	"github.com/krakenkey/cli/internal/auth"
 	"github.com/krakenkey/cli/internal/cert"
 	"github.com/krakenkey/cli/internal/config"
+	"github.com/krakenkey/cli/internal/csr"
 	"github.com/krakenkey/cli/internal/domain"
 	"github.com/krakenkey/cli/internal/endpoint"
 	"github.com/krakenkey/cli/internal/output"
@@ -553,7 +554,7 @@ func runCert(ctx context.Context, client *api.Client, printer *output.Printer, c
 		)
 		fs.StringVar(&domainFlag, "domain", "", "Primary domain (CN) for the certificate (required)")
 		fs.Var(&sans, "san", "Additional SAN (repeat for multiple)")
-		fs.StringVar(&keyType, "key-type", "ecdsa-p256", "Key type: rsa-2048, rsa-4096, ecdsa-p256, ecdsa-p384")
+		fs.StringVar(&keyType, "key-type", csr.DefaultKeyType, "Key type: "+strings.Join(csr.KeyTypes, ", "))
 		fs.StringVar(&org, "org", "", "Organization (O)")
 		fs.StringVar(&ou, "ou", "", "Organizational unit (OU)")
 		fs.StringVar(&locality, "locality", "", "Locality (L)")
@@ -648,11 +649,19 @@ func runCert(ctx context.Context, client *api.Client, printer *output.Printer, c
 			chainOut     string
 			fullchainOut string
 			ifDue        bool
+			newKey       bool
+			keyType      string
+			keyOut       string
+			csrOut       string
 			wait         bool
 			pollInterval = 15 * time.Second
 			pollTimeout  = 10 * time.Minute
 		)
 		fs.BoolVar(&ifDue, "if-due", false, "Only renew if the certificate is inside the plan's renewal window and not already renewing; otherwise exit 0 (safe for cron/systemd timers). With --wait, a renewal already running is waited for")
+		fs.BoolVar(&newKey, "new-key", false, "Renew with a newly generated private key instead of the current one; the key is installed at --key-out together with the renewed certificate once the renewal succeeded. Requires --wait")
+		fs.StringVar(&keyType, "key-type", csr.DefaultKeyType, "Key type for --new-key: "+strings.Join(csr.KeyTypes, ", "))
+		fs.StringVar(&keyOut, "key-out", "", "Private key path for --new-key; the new key replaces the key there (default: ./<cn>.key)")
+		fs.StringVar(&csrOut, "csr-out", "", "CSR output path for --new-key (default: ./<cn>.csr)")
 		fs.StringVar(&out, "out", "", "Certificate output path, used with --wait (default: ./<cn>.crt)")
 		fs.StringVar(&chainOut, "chain-out", "", "Chain output path, used with --wait (default: ./<cn>.chain.crt)")
 		fs.StringVar(&fullchainOut, "fullchain-out", "", "Full chain output path, used with --wait (default: ./<cn>.fullchain.crt)")
@@ -660,7 +669,7 @@ func runCert(ctx context.Context, client *api.Client, printer *output.Printer, c
 		fs.DurationVar(&pollInterval, "poll-interval", pollInterval, "How often to poll for status")
 		fs.DurationVar(&pollTimeout, "poll-timeout", pollTimeout, "Maximum time to wait")
 		fs.Usage = func() {
-			fmt.Fprint(os.Stderr, "Usage: krakenkey cert renew <id> [--if-due] [--wait] [flags]\n")
+			fmt.Fprint(os.Stderr, "Usage: krakenkey cert renew <id> [--if-due] [--wait] [--new-key [--key-type <type>] [--key-out <path>]] [flags]\n")
 			fs.PrintDefaults()
 		}
 		if err := fs.Parse(subArgs); err != nil {
@@ -673,11 +682,29 @@ func runCert(ctx context.Context, client *api.Client, printer *output.Printer, c
 		if !ok {
 			return &api.ErrConfig{Message: "certificate ID must be an integer"}
 		}
+		if !newKey {
+			for _, name := range []string{"key-type", "key-out", "csr-out"} {
+				if fs.Changed(name) {
+					return &api.ErrConfig{Message: "--" + name + " is only used with --new-key"}
+				}
+			}
+		} else {
+			if !wait {
+				return &api.ErrConfig{Message: "--new-key needs --wait: the new key is installed only once the renewed certificate is ready"}
+			}
+			if !csr.ValidKeyType(keyType) {
+				return &api.ErrConfig{Message: csr.UnsupportedKeyTypeError(keyType).Error()}
+			}
+		}
 		return cert.RunRenew(ctx, client, printer, id, cert.RenewOptions{
 			Out:          out,
 			ChainOut:     chainOut,
 			FullchainOut: fullchainOut,
 			IfDue:        ifDue,
+			NewKey:       newKey,
+			KeyType:      keyType,
+			KeyOut:       keyOut,
+			CSROut:       csrOut,
 			Wait:         wait,
 			PollInterval: pollInterval,
 			PollTimeout:  pollTimeout,
@@ -1057,7 +1084,7 @@ Subcommands:
   list      List certificates
   show      Show certificate details
   download  Download the certificate PEM
-  renew     Trigger manual renewal (--wait saves the renewed cert)
+  renew     Trigger manual renewal (--wait saves the renewed cert, --new-key moves it to a new key)
   revoke    Revoke a certificate
   retry     Retry a failed issuance or renewal (--wait saves the cert)
   update    Update certificate settings
@@ -1072,6 +1099,7 @@ Examples:
   krakenkey cert retry 42 --wait --fullchain-out ./example.fullchain.crt
   krakenkey cert update 42 --auto-renew=true
   krakenkey cert renew 42 --if-due --wait   # for cron/systemd timers
+  krakenkey cert renew 42 --new-key --wait --key-out ./example.key --fullchain-out ./example.fullchain.crt
 `
 
 const endpointUsage = `Manage monitored endpoints.

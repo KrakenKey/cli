@@ -143,6 +143,7 @@ krakenkey cert show <id>                            Show certificate details
 krakenkey cert download <id> [--out path]           Download certificate PEM
                               [--format cert|chain|fullchain]
 krakenkey cert renew <id> [--if-due] [--wait]       Trigger manual renewal (--if-due: only when due; --wait saves the renewed cert)
+                          [--new-key]               Renew with a new private key (needs --wait; see "Rotating to a new key")
 krakenkey cert revoke <id> [--reason N]             Revoke a certificate (RFC 5280 reason code 0–10)
 krakenkey cert retry <id> [--wait]                  Retry failed issuance or a failed renewal (--wait saves the issued cert)
 krakenkey cert update <id>                          Update certificate settings
@@ -155,7 +156,7 @@ krakenkey cert delete <id>                          Delete a certificate (failed
 |---|---|---|
 | `--domain` | | Primary domain (CN) — required |
 | `--san` | | Additional SAN (repeat for multiple) |
-| `--key-type` | `ecdsa-p256` | Key type: `rsa-2048`, `rsa-4096`, `ecdsa-p256`, `ecdsa-p384` |
+| `--key-type` | `ecdsa-p384` | Key type: `ecdsa-p384`, `ecdsa-p256`, `rsa-2048`, `rsa-3072`, `rsa-4096` |
 | `--org` | | Organization (O) |
 | `--ou` | | Organizational unit (OU) |
 | `--locality` | | Locality (L) |
@@ -189,6 +190,10 @@ krakenkey cert delete <id>                          Delete a certificate (failed
 | Flag | Default | Description |
 |---|---|---|
 | `--if-due` | `false` | Only renew if the certificate is inside your plan's renewal window and not already renewing; otherwise print a note and exit 0. With `--wait`, a renewal that is already running is waited for. Use this for scheduled renewals |
+| `--new-key` | `false` | Renew with a newly generated private key instead of the current one. Needs `--wait`. See [Rotating to a new key](#rotating-to-a-new-key) |
+| `--key-type` | `ecdsa-p384` | Key type for `--new-key`: `ecdsa-p384`, `ecdsa-p256`, `rsa-2048`, `rsa-3072`, `rsa-4096` |
+| `--key-out` | `./<cn>.key` | Private key path for `--new-key`. The new key replaces the key in this file once the renewal succeeded |
+| `--csr-out` | `./<cn>.csr` | CSR output path for `--new-key` |
 | `--out` | `./<cn>.crt` | Leaf certificate output path |
 | `--chain-out` | `./<cn>.chain.crt` | Intermediate CA chain output path |
 | `--fullchain-out` | `./<cn>.fullchain.crt` | Full chain output path (leaf + intermediates) |
@@ -196,7 +201,7 @@ krakenkey cert delete <id>                          Delete a certificate (failed
 | `--poll-interval` | `15s` | How often to poll for status |
 | `--poll-timeout` | `10m` | Maximum time to wait |
 
-Renewal reuses the certificate's original CSR, so the existing private key stays valid. With `--wait`, the renewed certificate, chain and full chain are written to the output paths once the renewal finishes, replacing any files already there. With `--if-due`, a certificate outside the renewal window is left alone and nothing is written. Without `--wait`, nothing is written; use `cert download` once the status is back to `issued`.
+Renewal reuses the certificate's original CSR, so the existing private key stays valid (use `--new-key` to change it). With `--wait`, the renewed certificate, chain and full chain are written to the output paths once the renewal finishes, replacing any files already there. With `--if-due`, a certificate outside the renewal window is left alone and nothing is written. Without `--wait`, nothing is written; use `cert download` once the status is back to `issued`.
 
 If the renewal fails, `--wait` writes nothing and exits 1 with the reason. On newer APIs a renewal that fails while the current certificate is still valid leaves that certificate in place: the status goes back to `issued` with the old certificate, and the API records when the renewal failed (`renewalFailedAt`) and why (`failureReason`). The CLI reports that as a failure, not as a renewal:
 
@@ -205,6 +210,41 @@ Error: renewal failed for certificate 42: CAA record for example.com prevents is
 ```
 
 Fix the cause and run `cert retry <id> --wait` or `cert renew <id> --wait`. `cert show <id>` shows the failed renewal and its reason. Older APIs end a failed renewal as `failed` instead, which the CLI already reports the same way.
+
+#### Rotating to a new key
+
+`cert renew <id> --new-key --wait` renews a certificate with a new private key. The CLI generates the key and a CSR locally, with the same names as the current certificate (taken from its stored CSR), and sends the CSR with the renewal. KrakenKey renews with it and keeps it for later renewals. A renewal replaces a certificate, so this does not count toward your plan's monthly or total certificate limits the way `cert issue` does, and the certificate keeps its ID and settings.
+
+```bash
+krakenkey cert renew 42 --new-key --wait \
+  --key-out /etc/ssl/krakenkey/example.key \
+  --out /etc/ssl/krakenkey/example.crt \
+  --fullchain-out /etc/ssl/krakenkey/example.fullchain.crt
+```
+
+The key file and the certificate files are kept in step, so your server never gets a key that doesn't match its certificate:
+
+- The new key is written to `<key-out>.pending` (mode `0600`) while the renewal runs. The files at `--key-out`, `--out`, `--chain-out`, `--fullchain-out` and `--csr-out` are not touched.
+- Once the renewal succeeded, the CLI checks that the issued certificate uses the new key, fetches the chain and full chain, writes everything to temporary files next to the targets, and then renames them into place: the key (`0600`), the certificate, the full chain, the chain and the CSR. If any file can't be fetched or written, nothing is replaced. A symlink at one of the paths is kept and the file it points to is replaced.
+- `--wait` is required, since the key can only be installed once the certificate is ready.
+
+When something goes wrong, the old key and certificate stay in place:
+
+| What happened | Pending key | What to do |
+|---|---|---|
+| The API refused the renewal (for example `409` because a renewal is already running, or a CSR error) | Removed | Run the command again later |
+| `--if-due` and the certificate is not due | Removed | Nothing; the command exits 0 |
+| The renewal failed and KrakenKey kept the current certificate (`renewalFailedAt`) | Removed: KrakenKey also put back the old CSR | Fix the cause and run the command again |
+| The renewal failed and the certificate is `failed` (it had already expired) | Kept: KrakenKey keeps the new CSR | Fix the cause, run `krakenkey cert retry <id>`, then run the command again |
+| `--poll-timeout` ran out, the command was interrupted, or the answer to the renew request was lost | Kept: the renewal may still finish with the new key | Run the command again |
+
+Running the same command again finishes an earlier run that left `<key-out>.pending`: if the certificate was already issued with that key, the CLI installs it; if a renewal with that key's CSR is still running or waiting for a free slot, it waits for it; if KrakenKey still holds that key's CSR, it renews again with it instead of making another key. A pending key that KrakenKey no longer uses is removed with a warning, and a new rotation starts.
+
+A renewal that has to wait for a free slot (the plan's concurrent pending limit) is accepted with `queued`; the CLI prints a note and keeps waiting up to `--poll-timeout`.
+
+`--new-key` works with `--if-due`, so a scheduled job can move to a new key at the next renewal that is due. A not-due run removes the new key and changes nothing. If a renewal is already running (started by KrakenKey or another job), it does not use the new key: the CLI drops the new key, waits for that renewal, and saves its certificate only if it uses the key already at `--key-out` (otherwise it exits 1 and writes nothing). Run the command again later to move to a new key.
+
+Without `--if-due`, `--new-key` always renews, even when the certificate is far from expiry.
 
 `cert retry` flags:
 
@@ -353,7 +393,7 @@ openssl verify -untrusted ./chain.pem ./example.com.crt
 # CI/CD example — set KK_API_KEY from your secrets manager
 export KK_OUTPUT=json
 
-CERT_ID=$(krakenkey cert issue --domain "$DOMAIN" --key-type ecdsa-p256 | jq -r '.id')
+CERT_ID=$(krakenkey cert issue --domain "$DOMAIN" --key-type ecdsa-p384 | jq -r '.id')
 ```
 
 ## CI/CD
@@ -386,7 +426,7 @@ docker run --rm \
 
 ## Scheduled renewals
 
-`cert renew` on its own always renews, and every renewal counts against your monthly certificate limit. For cron jobs and systemd timers use `--if-due`: the API renews only when the certificate is inside your plan's renewal window (5 days on Free, 30 days on paid plans). Otherwise nothing happens and the command exits 0 with:
+`cert renew` on its own always renews. Renewals don't count toward your plan's monthly certificate limit, but each one places an order with the CA and uses the renewal rate limit. For cron jobs and systemd timers use `--if-due`: the API renews only when the certificate is inside your plan's renewal window (10 days on Starter, 30 days on paid plans). Otherwise nothing happens and the command exits 0 with:
 
 ```
 • Certificate 42 is not due for renewal (expires 2026-12-01, renewal window 30 days)
@@ -455,12 +495,31 @@ The CLI generates CSRs using Go's `crypto` standard library. Supported key types
 
 | Flag value | Algorithm | Key / curve | Signature |
 |---|---|---|---|
-| `ecdsa-p256` (default) | ECDSA | P-256 | ECDSA with SHA-256 |
-| `ecdsa-p384` | ECDSA | P-384 | ECDSA with SHA-384 |
+| `ecdsa-p384` (default) | ECDSA | P-384 | ECDSA with SHA-384 |
+| `ecdsa-p256` | ECDSA | P-256 | ECDSA with SHA-256 |
 | `rsa-2048` | RSA | 2048-bit | SHA-256 with RSA |
+| `rsa-3072` | RSA | 3072-bit | SHA-256 with RSA |
 | `rsa-4096` | RSA | 4096-bit | SHA-256 with RSA |
 
 Private keys are saved locally with `0600` permissions. They are never sent to the API or printed to stdout.
+
+### Moving to P-384
+
+New keys default to ECDSA P-384 (`ecdsa-p384`). Before, the default was P-256. In December 2026 the NSA advised national security systems to speed up their move to post-quantum cryptography; its inventory checklist lists only P-384 and P-521 as curves to keep using for ECDH and ECDSA, and names RSA 3072 or P-384 for roots. A joint ONCD, NSA and CISA statement says there is no immediate, widespread threat. P-384 is the new default as a precaution, until post-quantum (ML-DSA) certificates are available in the Web PKI. Let's Encrypt, which issues KrakenKey certificates, accepts P-384 and RSA 3072 keys.
+
+P-256 still works: pass `--key-type ecdsa-p256` to keep using it. For RSA, `rsa-3072` is the size to pick if you need RSA.
+
+Existing certificates keep their key: renewals reuse the stored CSR. To move one to P-384 without issuing a new certificate:
+
+```bash
+krakenkey cert show 42            # "Key type:" shows the current key
+krakenkey cert renew 42 --new-key --wait \
+  --key-out /etc/ssl/krakenkey/example.key \
+  --out /etc/ssl/krakenkey/example.crt \
+  --fullchain-out /etc/ssl/krakenkey/example.fullchain.crt
+```
+
+`--new-key` uses `ecdsa-p384` unless you pass `--key-type`. See [Rotating to a new key](#rotating-to-a-new-key) for how the files are replaced and what happens if the renewal fails. Reload your server afterwards so it picks up the new key and certificate.
 
 ## Troubleshooting
 

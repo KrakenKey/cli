@@ -2,7 +2,11 @@ package cert_test
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -405,5 +409,72 @@ func TestRunIssue_AutoRenewFalseFailureIsVisibleButNotFatal(t *testing.T) {
 	got := errBuf.String()
 	if !strings.Contains(got, "disable auto-renew") || !strings.Contains(got, "cert update 10 --auto-renew=false") {
 		t.Errorf("stderr missing clear auto-renew failure message:\n%s", got)
+	}
+}
+
+func TestRunIssue_DefaultKeyTypeIsP384(t *testing.T) {
+	dir := t.TempDir()
+	var gotCSR string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		var body map[string]string
+		json.NewDecoder(r.Body).Decode(&body)
+		gotCSR = body["csrPem"]
+		json.NewEncoder(w).Encode(api.CertResponse{ID: 10, Status: "pending"})
+	}))
+	defer srv.Close()
+
+	printer, _, _ := newPrinter()
+	err := cert.RunIssue(context.Background(), newTestClient(srv.URL), printer, cert.IssueOptions{
+		Domain: "test.example.com",
+		KeyOut: filepath.Join(dir, "test.key"),
+		CSROut: filepath.Join(dir, "test.csr"),
+	})
+	if err != nil {
+		t.Fatalf("RunIssue: %v", err)
+	}
+	block, _ := pem.Decode([]byte(gotCSR))
+	if block == nil {
+		t.Fatal("no CSR submitted")
+	}
+	req, err := x509.ParseCertificateRequest(block.Bytes)
+	if err != nil {
+		t.Fatalf("parse CSR: %v", err)
+	}
+	pub, ok := req.PublicKey.(*ecdsa.PublicKey)
+	if !ok || pub.Curve != elliptic.P384() {
+		t.Errorf("CSR key = %T, want ECDSA P-384", req.PublicKey)
+	}
+}
+
+func TestRunIssue_TightensExistingKeyFilePermissions(t *testing.T) {
+	dir := t.TempDir()
+	keyOut := filepath.Join(dir, "test.key")
+	if err := os.WriteFile(keyOut, []byte("old"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(keyOut, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(api.CertResponse{ID: 10, Status: "pending"})
+	}))
+	defer srv.Close()
+
+	printer, _, _ := newPrinter()
+	if err := cert.RunIssue(context.Background(), newTestClient(srv.URL), printer, cert.IssueOptions{
+		Domain: "test.example.com",
+		KeyOut: keyOut,
+		CSROut: filepath.Join(dir, "test.csr"),
+	}); err != nil {
+		t.Fatalf("RunIssue: %v", err)
+	}
+	info, err := os.Stat(keyOut)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if perm := info.Mode().Perm(); perm != 0o600 {
+		t.Errorf("key file permissions = %o, want 0600", perm)
 	}
 }
