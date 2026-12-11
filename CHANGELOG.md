@@ -6,6 +6,8 @@ Notable changes to the KrakenKey CLI. Format follows [Keep a Changelog](https://
 
 ## [Unreleased]
 
+## [v0.9.0] — 2026-12-11
+
 ### Security
 - Builds use Go 1.26.12, which fixes three `net/http` vulnerabilities that govulncheck found reachable from the CLI on Go 1.26.11: GO-2026-7049 (CVE-2026-97053, an HTTP/2 connection through an HTTPS proxy pooled under the target's authority), GO-2026-7051 (CVE-2026-97044, excessive CPU use in IDNA processing) and GO-2026-7052 (CVE-2026-97047, excessive CPU use when handling many HTTP/2 trailers). `go.mod` now sets `toolchain go1.26.12`, and CI, the release workflow and the Dockerfile build stage pin Go 1.26.12 instead of `1.26`, so a build can't pick up an older patch release. CI also runs govulncheck.
 
