@@ -6,6 +6,9 @@ Notable changes to the KrakenKey CLI. Format follows [Keep a Changelog](https://
 
 ## [Unreleased]
 
+### Security
+- Builds use Go 1.26.12, which fixes three `net/http` vulnerabilities that govulncheck found reachable from the CLI on Go 1.26.11: GO-2026-7049 (CVE-2026-97053, an HTTP/2 connection through an HTTPS proxy pooled under the target's authority), GO-2026-7051 (CVE-2026-97044, excessive CPU use in IDNA processing) and GO-2026-7052 (CVE-2026-97047, excessive CPU use when handling many HTTP/2 trailers). `go.mod` now sets `toolchain go1.26.12`, and CI, the release workflow and the Dockerfile build stage pin Go 1.26.12 instead of `1.26`, so a build can't pick up an older patch release. CI also runs govulncheck.
+
 ### Changed
 - New private keys default to ECDSA P-384 (`ecdsa-p384`) instead of P-256, for `cert issue --key-type` and the new `cert renew --new-key`. The NSA's December 2026 post-quantum advisory lists only P-384 and P-521 as curves to keep using for ECDSA and ECDH; P-384 is the default as a precaution until post-quantum certificates are available. P-256 still works with `--key-type ecdsa-p256`. Existing certificates keep their key: renewals reuse the stored CSR until the certificate is rotated with `cert renew --new-key` or issued again. P-384 CSRs are signed with ECDSA SHA-384. See "Moving to P-384" in the README.
 - `cert issue` sets `0600` on an existing key file it overwrites. Before, a file that already existed kept its permissions.
