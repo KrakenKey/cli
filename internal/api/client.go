@@ -127,7 +127,7 @@ func (c *Client) ListDomains(ctx context.Context) ([]Domain, error) {
 
 func (c *Client) GetDomain(ctx context.Context, id string) (*Domain, error) {
 	var d Domain
-	if err := c.do(ctx, http.MethodGet, "/domains/"+id, nil, &d); err != nil {
+	if err := c.do(ctx, http.MethodGet, "/domains/"+url.PathEscape(id), nil, &d); err != nil {
 		return nil, err
 	}
 	return &d, nil
@@ -135,14 +135,14 @@ func (c *Client) GetDomain(ctx context.Context, id string) (*Domain, error) {
 
 func (c *Client) VerifyDomain(ctx context.Context, id string) (*Domain, error) {
 	var d Domain
-	if err := c.do(ctx, http.MethodPost, "/domains/"+id+"/verify", nil, &d); err != nil {
+	if err := c.do(ctx, http.MethodPost, "/domains/"+url.PathEscape(id)+"/verify", nil, &d); err != nil {
 		return nil, err
 	}
 	return &d, nil
 }
 
 func (c *Client) DeleteDomain(ctx context.Context, id string) error {
-	return c.do(ctx, http.MethodDelete, "/domains/"+id, nil, nil)
+	return c.do(ctx, http.MethodDelete, "/domains/"+url.PathEscape(id), nil, nil)
 }
 
 // Certificate methods
@@ -287,7 +287,7 @@ func (c *Client) CreateAPIKey(ctx context.Context, name string, expiresAt *strin
 }
 
 func (c *Client) DeleteAPIKey(ctx context.Context, id string) error {
-	return c.do(ctx, http.MethodDelete, "/auth/api-keys/"+id, nil, nil)
+	return c.do(ctx, http.MethodDelete, "/auth/api-keys/"+url.PathEscape(id), nil, nil)
 }
 
 // Endpoint methods
@@ -328,7 +328,7 @@ func (c *Client) ListEndpoints(ctx context.Context) ([]Endpoint, error) {
 
 func (c *Client) GetEndpoint(ctx context.Context, id string) (*Endpoint, error) {
 	var ep Endpoint
-	if err := c.do(ctx, http.MethodGet, "/endpoints/"+id, nil, &ep); err != nil {
+	if err := c.do(ctx, http.MethodGet, "/endpoints/"+url.PathEscape(id), nil, &ep); err != nil {
 		return nil, err
 	}
 	return &ep, nil
@@ -336,45 +336,45 @@ func (c *Client) GetEndpoint(ctx context.Context, id string) (*Endpoint, error) 
 
 func (c *Client) UpdateEndpoint(ctx context.Context, id string, updates map[string]any) (*Endpoint, error) {
 	var ep Endpoint
-	if err := c.do(ctx, http.MethodPatch, "/endpoints/"+id, updates, &ep); err != nil {
+	if err := c.do(ctx, http.MethodPatch, "/endpoints/"+url.PathEscape(id), updates, &ep); err != nil {
 		return nil, err
 	}
 	return &ep, nil
 }
 
 func (c *Client) DeleteEndpoint(ctx context.Context, id string) error {
-	return c.do(ctx, http.MethodDelete, "/endpoints/"+id, nil, nil)
+	return c.do(ctx, http.MethodDelete, "/endpoints/"+url.PathEscape(id), nil, nil)
 }
 
 func (c *Client) AddEndpointRegion(ctx context.Context, id, region string) (*EndpointHostedRegion, error) {
 	body := map[string]string{"region": region}
 	var ehr EndpointHostedRegion
-	if err := c.do(ctx, http.MethodPost, "/endpoints/"+id+"/regions", body, &ehr); err != nil {
+	if err := c.do(ctx, http.MethodPost, "/endpoints/"+url.PathEscape(id)+"/regions", body, &ehr); err != nil {
 		return nil, err
 	}
 	return &ehr, nil
 }
 
 func (c *Client) RemoveEndpointRegion(ctx context.Context, id, region string) error {
-	return c.do(ctx, http.MethodDelete, "/endpoints/"+id+"/regions/"+region, nil, nil)
+	return c.do(ctx, http.MethodDelete, "/endpoints/"+url.PathEscape(id)+"/regions/"+url.PathEscape(region), nil, nil)
 }
 
 func (c *Client) AssignProbes(ctx context.Context, id string, probeIds []string) ([]EndpointProbeAssignment, error) {
 	body := map[string]any{"probeIds": probeIds}
 	var assignments []EndpointProbeAssignment
-	if err := c.do(ctx, http.MethodPost, "/endpoints/"+id+"/probes", body, &assignments); err != nil {
+	if err := c.do(ctx, http.MethodPost, "/endpoints/"+url.PathEscape(id)+"/probes", body, &assignments); err != nil {
 		return nil, err
 	}
 	return assignments, nil
 }
 
 func (c *Client) UnassignProbe(ctx context.Context, endpointID, probeID string) error {
-	return c.do(ctx, http.MethodDelete, "/endpoints/"+endpointID+"/probes/"+probeID, nil, nil)
+	return c.do(ctx, http.MethodDelete, "/endpoints/"+url.PathEscape(endpointID)+"/probes/"+url.PathEscape(probeID), nil, nil)
 }
 
 func (c *Client) RequestScan(ctx context.Context, id string) (*Endpoint, error) {
 	var ep Endpoint
-	if err := c.do(ctx, http.MethodPost, "/endpoints/"+id+"/scan", nil, &ep); err != nil {
+	if err := c.do(ctx, http.MethodPost, "/endpoints/"+url.PathEscape(id)+"/scan", nil, &ep); err != nil {
 		return nil, err
 	}
 	return &ep, nil

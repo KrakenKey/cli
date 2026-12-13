@@ -165,15 +165,15 @@ func requireAPIKey(cfg *config.Config) error {
 	return nil
 }
 
-// mustInt parses s as an int, printing usage and exiting on failure.
-func mustInt(fs *flag.FlagSet, s, name string) (int, bool) {
+// parseCertID parses a certificate ID argument. It only returns an error:
+// printing is left to exitCode, and it must not call fs.Usage, which is nil
+// on flag sets that don't set one.
+func parseCertID(s string) (int, error) {
 	n, err := strconv.Atoi(s)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "error: %s must be an integer, got %q\n", name, s)
-		fs.Usage()
-		return 0, false
+		return 0, &api.ErrConfig{Message: fmt.Sprintf("certificate ID must be an integer, got %q", s)}
 	}
-	return n, true
+	return n, nil
 }
 
 // stringsFlag accumulates repeated flag values (e.g. --san a --san b).
@@ -507,9 +507,9 @@ func runCert(ctx context.Context, client *api.Client, printer *output.Printer, c
 		if fs.NArg() == 0 {
 			return &api.ErrConfig{Message: "certificate ID is required"}
 		}
-		id, ok := mustInt(fs, fs.Arg(0), "certificate ID")
-		if !ok {
-			return &api.ErrConfig{Message: "certificate ID must be an integer"}
+		id, err := parseCertID(fs.Arg(0))
+		if err != nil {
+			return err
 		}
 		return cert.RunShow(ctx, client, printer, id)
 
@@ -525,9 +525,9 @@ func runCert(ctx context.Context, client *api.Client, printer *output.Printer, c
 		if fs.NArg() == 0 {
 			return &api.ErrConfig{Message: "certificate ID is required"}
 		}
-		id, ok := mustInt(fs, fs.Arg(0), "certificate ID")
-		if !ok {
-			return &api.ErrConfig{Message: "certificate ID must be an integer"}
+		id, err := parseCertID(fs.Arg(0))
+		if err != nil {
+			return err
 		}
 		return cert.RunDownload(ctx, client, printer, id, outPath, format)
 
@@ -678,9 +678,9 @@ func runCert(ctx context.Context, client *api.Client, printer *output.Printer, c
 		if fs.NArg() == 0 {
 			return &api.ErrConfig{Message: "certificate ID is required"}
 		}
-		id, ok := mustInt(fs, fs.Arg(0), "certificate ID")
-		if !ok {
-			return &api.ErrConfig{Message: "certificate ID must be an integer"}
+		id, err := parseCertID(fs.Arg(0))
+		if err != nil {
+			return err
 		}
 		if !newKey {
 			for _, name := range []string{"key-type", "key-out", "csr-out"} {
@@ -721,9 +721,9 @@ func runCert(ctx context.Context, client *api.Client, printer *output.Printer, c
 		if fs.NArg() == 0 {
 			return &api.ErrConfig{Message: "certificate ID is required"}
 		}
-		id, ok := mustInt(fs, fs.Arg(0), "certificate ID")
-		if !ok {
-			return &api.ErrConfig{Message: "certificate ID must be an integer"}
+		id, err := parseCertID(fs.Arg(0))
+		if err != nil {
+			return err
 		}
 		var reason *int
 		if reasonFlag >= 0 {
@@ -759,9 +759,9 @@ func runCert(ctx context.Context, client *api.Client, printer *output.Printer, c
 		if fs.NArg() == 0 {
 			return &api.ErrConfig{Message: "certificate ID is required"}
 		}
-		id, ok := mustInt(fs, fs.Arg(0), "certificate ID")
-		if !ok {
-			return &api.ErrConfig{Message: "certificate ID must be an integer"}
+		id, err := parseCertID(fs.Arg(0))
+		if err != nil {
+			return err
 		}
 		return cert.RunRetry(ctx, client, printer, id, cert.RetryOptions{
 			Out:          out,
@@ -781,9 +781,9 @@ func runCert(ctx context.Context, client *api.Client, printer *output.Printer, c
 		if fs.NArg() == 0 {
 			return &api.ErrConfig{Message: "certificate ID is required"}
 		}
-		id, ok := mustInt(fs, fs.Arg(0), "certificate ID")
-		if !ok {
-			return &api.ErrConfig{Message: "certificate ID must be an integer"}
+		id, err := parseCertID(fs.Arg(0))
+		if err != nil {
+			return err
 		}
 		return cert.RunDelete(ctx, client, printer, id)
 
@@ -801,9 +801,9 @@ func runCert(ctx context.Context, client *api.Client, printer *output.Printer, c
 		if fs.NArg() == 0 {
 			return &api.ErrConfig{Message: "certificate ID is required"}
 		}
-		id, ok := mustInt(fs, fs.Arg(0), "certificate ID")
-		if !ok {
-			return &api.ErrConfig{Message: "certificate ID must be an integer"}
+		id, err := parseCertID(fs.Arg(0))
+		if err != nil {
+			return err
 		}
 		return cert.RunUpdate(ctx, client, printer, id, autoRenewFlag.val)
 

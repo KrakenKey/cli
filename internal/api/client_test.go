@@ -193,3 +193,49 @@ func TestClient_ListCerts_StatusFilter(t *testing.T) {
 	// Verify correct path prefix used.
 
 }
+
+// IDs from the command line go into the URL path as one escaped segment, so
+// a value with "/", "?" or "#" can't reach another route or add a query.
+func TestClient_PathIDsAreEscaped(t *testing.T) {
+	tests := []struct {
+		name string
+		call func(c *api.Client) error
+		want string
+	}{
+		{"delete domain traversal", func(c *api.Client) error {
+			return c.DeleteDomain(context.Background(), "../users/1")
+		}, "/domains/..%2Fusers%2F1"},
+		{"delete api key with query", func(c *api.Client) error {
+			return c.DeleteAPIKey(context.Background(), "k1?force=true")
+		}, "/auth/api-keys/k1%3Fforce=true"},
+		{"delete endpoint with fragment", func(c *api.Client) error {
+			return c.DeleteEndpoint(context.Background(), "e1#x")
+		}, "/endpoints/e1%23x"},
+		{"remove region", func(c *api.Client) error {
+			return c.RemoveEndpointRegion(context.Background(), "e1", "us-east/../x")
+		}, "/endpoints/e1/regions/us-east%2F..%2Fx"},
+		{"unassign probe", func(c *api.Client) error {
+			return c.UnassignProbe(context.Background(), "e/1", "p 1")
+		}, "/endpoints/e%2F1/probes/p%201"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var got, rawQuery string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				got, rawQuery = r.URL.EscapedPath(), r.URL.RawQuery
+				w.WriteHeader(http.StatusOK)
+			}))
+			defer srv.Close()
+
+			if err := tt.call(newTestClient(srv.URL)); err != nil {
+				t.Fatalf("call: %v", err)
+			}
+			if got != tt.want {
+				t.Errorf("path = %q, want %q", got, tt.want)
+			}
+			if rawQuery != "" {
+				t.Errorf("query = %q, want none", rawQuery)
+			}
+		})
+	}
+}

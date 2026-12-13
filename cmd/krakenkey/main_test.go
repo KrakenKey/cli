@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"testing"
@@ -74,6 +75,40 @@ func TestCertRenewNewKeyFlagValidation(t *testing.T) {
 			}
 			if !strings.Contains(err.Error(), tt.want) {
 				t.Errorf("err = %q, want it to contain %q", err, tt.want)
+			}
+		})
+	}
+}
+
+// A non-integer certificate ID is a usage error for every cert subcommand
+// that takes one. It used to panic in show, download, revoke and delete,
+// whose flag sets have no Usage func.
+func TestCertNonIntegerID(t *testing.T) {
+	for _, args := range [][]string{
+		{"show", "abc"},
+		{"download", "abc"},
+		{"renew", "abc"},
+		{"revoke", "abc"},
+		{"retry", "abc"},
+		{"delete", "abc"},
+		{"update", "abc", "--auto-renew=false"},
+		{"show", "12x"},
+	} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			// The API URL is unreachable: validation must fail before any request.
+			client := api.NewClient("http://127.0.0.1:1", "kk_test", "v0.0.0", "linux", "amd64")
+			printer := output.NewWithWriters("text", true, io.Discard, io.Discard)
+			err := runCert(context.Background(), client, printer, &config.Config{}, args)
+			var cfgErr *api.ErrConfig
+			if !errors.As(err, &cfgErr) {
+				t.Fatalf("err = %v (%T), want *api.ErrConfig", err, err)
+			}
+			want := fmt.Sprintf("certificate ID must be an integer, got %q", args[1])
+			if err.Error() != want {
+				t.Errorf("err = %q, want %q", err, want)
+			}
+			if code := exitCode(printer, err); code != 5 {
+				t.Errorf("exit code = %d, want 5", code)
 			}
 		})
 	}
