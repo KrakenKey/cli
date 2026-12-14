@@ -6,6 +6,8 @@ Notable changes to the KrakenKey CLI. Format follows [Keep a Changelog](https://
 
 ## [Unreleased]
 
+## [v0.9.1] — 2026-12-14
+
 ### Fixed
 - `cert show`, `cert download`, `cert revoke` and `cert delete` panicked (nil pointer dereference, exit 2) when the certificate ID was not an integer, for example `krakenkey cert show abc`. They now print `certificate ID must be an integer, got "abc"` and exit 5, like the other cert commands. `cert renew`, `cert retry` and `cert update` no longer print that error twice.
 - Domain, endpoint, API key, region and probe IDs are now escaped in request paths. Before, an ID containing `/`, `?` or `#` was sent as part of the URL, so a mistyped or untrusted value such as `../users/1` could send the request to a different API route.
