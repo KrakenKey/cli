@@ -575,6 +575,15 @@ go build -o krakenkey ./cmd/krakenkey
 go build -ldflags="-X main.version=v0.1.0" -o krakenkey ./cmd/krakenkey
 ```
 
+## Releasing
+
+1. Merge a pull request that moves the `Unreleased` entries in `CHANGELOG.md` to a `## [vX.Y.Z]` section, and wait for `ci.yaml` to pass on `main`.
+2. Run **Actions > Cut release > Run workflow** on `main` with the version, for example `v1.2.3`.
+
+The workflow refuses to run if the tag already exists, the changelog has no section for the version, or `ci.yaml` has not passed on the commit. Otherwise it tags the commit and starts `.github/workflows/release.yaml` on the tag. If the tag exists but its release never started, run **Release** with that tag selected instead of a branch.
+
+Pushing a `v*` tag by hand still starts the release too. Do that for prereleases such as `v1.2.3-rc.1`, which **Cut release** does not accept.
+
 ## License
 
 [AGPL-3.0](LICENSE)
