@@ -6,6 +6,9 @@ Notable changes to the KrakenKey CLI. Format follows [Keep a Changelog](https://
 
 ## [Unreleased]
 
+### Build
+- Releases can be cut from the Actions tab: the new `Cut release` workflow checks the version, changelog and CI result, tags `main` and starts the release workflow on the tag. Pushing a tag still works.
+
 ## [v0.9.1] — 2026-12-14
 
 ### Fixed
