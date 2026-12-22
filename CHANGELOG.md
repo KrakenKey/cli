@@ -6,6 +6,9 @@ Notable changes to the KrakenKey CLI. Format follows [Keep a Changelog](https://
 
 ## [Unreleased]
 
+### Security
+- Built with Go 1.27.5, which fixes GO-2026-7038 in `encoding/json`. Go 1.26 has no fix for it.
+
 ### Build
 - Releases can be cut from the Actions tab: the new `Cut release` workflow checks the version, changelog and CI result, tags `main` and starts the release workflow on the tag. Pushing a tag still works.
 
