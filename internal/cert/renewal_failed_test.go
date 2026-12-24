@@ -477,8 +477,9 @@ func TestRunRenew_IfDue_NotDueAfterFailedRenewal(t *testing.T) {
 	if !strings.Contains(out.String(), want) {
 		t.Errorf("output = %q, want %q", out.String(), want)
 	}
-	if n := a.gets.Load(); n != 0 {
-		t.Errorf("polled %d time(s) after a not_due skip, want 0", n)
+	// One read, to compare the files with the current certificate
+	if n := a.gets.Load(); n != 1 {
+		t.Errorf("read the certificate %d time(s) after a not_due skip, want 1", n)
 	}
 }
 

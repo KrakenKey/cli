@@ -31,7 +31,16 @@ type rotation struct {
 	// before this run asked for a renewal (resuming an earlier run). The
 	// pending key is then never removed: KrakenKey renews with that CSR.
 	stored bool
+	// csrPem is installed at csrOut when the API doesn't return the CSR.
+	csrPem string
+	// verb is what happened to the certificate, for messages: "renewed"
+	// or, for `cert issue`, "issued".
+	verb string
+	// finish tells how to finish a run that kept its pending key.
+	finish string
 }
+
+const runAgain = "run the same command again to finish"
 
 // runRenewNewKey renews a certificate with a newly generated private key:
 // the API's renew endpoint with a csrPem body, which renews with that CSR
@@ -44,8 +53,11 @@ type rotation struct {
 // succeeded and the issued certificate is checked to use it. So --wait is
 // required. Until then the old key and certificate stay in place:
 //
-//   - The API refuses the request (bad CSR, 409 already renewing, ...), or
-//     --if-due skips it as not due: the pending key is removed.
+//   - The API refuses the request (bad CSR, 409 already renewing, ...): the
+//     pending key is removed.
+//   - --if-due skips it as not due: the pending key is removed, and the
+//     certificate files are brought up to date if they don't hold the
+//     current certificate and it uses the key at --key-out.
 //   - The renewal fails and KrakenKey keeps the current certificate
 //     (renewalFailedAt set): KrakenKey also restores the old CSR, so the
 //     pending key is removed.
@@ -82,7 +94,7 @@ func runRenewNewKey(ctx context.Context, client *api.Client, printer *output.Pri
 		return err
 	}
 
-	base := cnFromCert(current)
+	base := fileBase(current)
 	keyOut := opts.KeyOut
 	if keyOut == "" {
 		keyOut = base + ".key"
@@ -91,12 +103,6 @@ func runRenewNewKey(ctx context.Context, client *api.Client, printer *output.Pri
 	if csrOut == "" {
 		csrOut = base + ".csr"
 	}
-	outputs := certOutputs{Out: opts.Out, ChainOut: opts.ChainOut, FullchainOut: opts.FullchainOut}.withDefaults(base)
-	outputs = certOutputs{
-		Out:          resolveTarget(outputs.Out),
-		ChainOut:     resolveTarget(outputs.ChainOut),
-		FullchainOut: resolveTarget(outputs.FullchainOut),
-	}
 	r := &rotation{
 		client:  client,
 		printer: printer,
@@ -104,7 +110,9 @@ func runRenewNewKey(ctx context.Context, client *api.Client, printer *output.Pri
 		opts:    opts,
 		keyOut:  resolveTarget(keyOut),
 		csrOut:  resolveTarget(csrOut),
-		outputs: outputs,
+		outputs: opts.outputs().withDefaults(base).resolved(),
+		verb:    "renewed",
+		finish:  runAgain,
 	}
 	r.pending = r.keyOut + pendingKeySuffix
 
@@ -210,7 +218,11 @@ func (r *rotation) renew(ctx context.Context, csrPem string) error {
 		outcome := r.discardPending()
 		if resp.Reason != api.RenewSkipInProgress {
 			r.printer.Info("%s. %s", notDueMessage(resp), outcome)
-			r.printer.JSON(resp)
+			saved, err := updateFiles(ctx, r.client, r.printer, r.id, r.opts.outputs(), &keyFiles{named: []string{r.keyOut}})
+			if err != nil {
+				return fmt.Errorf("certificate %d is not due for renewal, but %w. Run the command without --if-due to renew with a new key now", r.id, err)
+			}
+			r.printer.JSON(skippedRenewal{RenewResponse: resp, SavedFiles: saved})
 			return nil
 		}
 		if r.stored {
@@ -266,26 +278,30 @@ func (r *rotation) wait(ctx context.Context, since time.Time, key crypto.Signer)
 // missing nothing is replaced and the pending key stays for another run.
 func (r *rotation) install(ctx context.Context, c *api.TlsCert, key crypto.Signer) error {
 	if !certUsesKey(c.CrtPem, key) {
-		return fmt.Errorf("the certificate KrakenKey has for %d does not use the new key in %s, so nothing was installed. Run the same command again to start over", r.id, r.pending)
+		return fmt.Errorf("the certificate KrakenKey has for %d does not use the new key in %s, so nothing was installed", r.id, r.pending)
 	}
 
 	files, err := r.certFiles(ctx, c)
 	if err != nil {
-		return fmt.Errorf("certificate %d was renewed with the new key, but %w. Nothing was installed and the new key stays at %s; run the same command again to finish", r.id, err, r.pending)
+		return fmt.Errorf("certificate %d was %s with the new key, but %w. Nothing was installed and the new key stays at %s; %s", r.id, r.verb, err, r.pending, r.finish)
 	}
 	files = append([]installFile{{label: "Private key", path: r.keyOut, from: r.pending}}, files...)
-	if csrUsesKey(c.RawCsr, key) {
-		files = append(files, installFile{label: "CSR", path: r.csrOut, data: []byte(c.RawCsr), perm: 0o644})
+	csrPem := c.RawCsr
+	if csrPem == "" {
+		csrPem = r.csrPem
+	}
+	if csrUsesKey(csrPem, key) {
+		files = append(files, installFile{label: "CSR", path: r.csrOut, data: []byte(csrPem), perm: 0o644})
 	}
 
 	if _, err := installFiles(files); err != nil {
-		return fmt.Errorf("certificate %d was renewed with the new key, but %w. Files not replaced keep their old content; the new key is at %s if it was not moved yet", r.id, err, r.pending)
+		return fmt.Errorf("certificate %d was %s with the new key, but %w. Files not replaced keep their old content; the new key is at %s if it was not moved yet", r.id, r.verb, err, r.pending)
 	}
 	for _, f := range files {
 		r.printer.Info("%s saved to %s", f.label, f.path)
 	}
 	r.printer.JSON(c)
-	r.printer.Success("Certificate %d renewed with a new %s key", c.ID, describeKey(key.Public()))
+	r.printer.Success("Certificate %d %s with a new %s key", c.ID, r.verb, describeKey(key.Public()))
 	return nil
 }
 

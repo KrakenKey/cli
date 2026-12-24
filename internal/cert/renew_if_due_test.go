@@ -66,8 +66,9 @@ func TestRunRenew_IfDue_NotDueSkips(t *testing.T) {
 	if gotQuery != "ifDue=true" {
 		t.Errorf("query = %q, want ifDue=true", gotQuery)
 	}
-	if n := polls.Load(); n != 0 {
-		t.Errorf("polled %d time(s) after a skipped renewal, want 0", n)
+	// One read, to compare the files with the current certificate
+	if n := polls.Load(); n != 1 {
+		t.Errorf("read the certificate %d time(s) after a skipped renewal, want 1", n)
 	}
 	want := "Certificate 42 is not due for renewal (expires 2026-12-01, renewal window 30 days)"
 	if !strings.Contains(out.String(), want) {

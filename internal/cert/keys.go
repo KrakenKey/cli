@@ -12,6 +12,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/krakenkey/cli/internal/api"
@@ -208,15 +209,22 @@ type installFile struct {
 	// from is an already written file (in the destination's directory) to
 	// move into place instead of writing data.
 	from string
+	// inPlaceOK allows writing the existing destination directly when it
+	// can't be replaced by a rename: it is not a regular file (/dev/stdout),
+	// its directory is not writable, it is a mount point (a single file
+	// mounted into a container), or its owner can't be kept.
+	inPlaceOK bool
 }
 
 // installFiles writes every file to a temporary file next to its
 // destination first, and only once all of them are written renames them
-// over the destinations, so a failure while writing leaves every
-// destination untouched and the renames (each one atomic) happen together.
-// If a rename still fails, the error names the files already replaced.
+// over the destinations, so a failure while writing (a full disk, a crash)
+// leaves every destination untouched and the renames (each one atomic)
+// happen together. If a rename still fails, the error names the files
+// already replaced. See installFile.inPlaceOK for the exception.
 func installFiles(files []installFile) ([]string, error) {
 	temps := make([]string, len(files))
+	inPlace := make([]bool, len(files))
 	cleanup := func() {
 		for _, t := range temps {
 			if t != "" {
@@ -229,12 +237,25 @@ func installFiles(files []installFile) ([]string, error) {
 		if f.from != "" {
 			continue
 		}
+		info, statErr := os.Lstat(f.path)
+		exists := statErr == nil
+		if exists && f.inPlaceOK && !info.Mode().IsRegular() {
+			inPlace[i] = true
+			continue
+		}
 		perm := f.perm
-		if info, err := os.Stat(f.path); err == nil && !f.forcePerm {
+		if exists && !f.forcePerm {
 			perm = info.Mode().Perm()
 		}
-		tmp, err := writeTemp(f.path, f.data, perm)
+		if !exists {
+			info = nil
+		}
+		tmp, err := writeTemp(f.path, f.data, perm, info, f.inPlaceOK)
 		if err != nil {
+			if exists && f.inPlaceOK && errors.Is(err, os.ErrPermission) {
+				inPlace[i] = true
+				continue
+			}
 			cleanup()
 			return nil, fmt.Errorf("write %s: %w", strings.ToLower(f.label), err)
 		}
@@ -247,7 +268,18 @@ func installFiles(files []installFile) ([]string, error) {
 		if f.from != "" {
 			src = f.from
 		}
-		if err := os.Rename(src, f.path); err != nil {
+		var err error
+		if inPlace[i] {
+			err = os.WriteFile(f.path, f.data, f.perm)
+		} else if err = os.Rename(src, f.path); err != nil && f.inPlaceOK {
+			if _, statErr := os.Stat(f.path); statErr == nil {
+				err = os.WriteFile(f.path, f.data, f.perm)
+			}
+			if err == nil {
+				_ = os.Remove(src)
+			}
+		}
+		if err != nil {
 			cleanup()
 			if len(installed) == 0 {
 				return nil, fmt.Errorf("install %s at %s: %w", strings.ToLower(f.label), f.path, err)
@@ -261,9 +293,18 @@ func installFiles(files []installFile) ([]string, error) {
 	return installed, nil
 }
 
+// saveFile writes one file through installFiles, following a symlink at
+// path to the file it points to.
+func saveFile(label, path string, data []byte) error {
+	_, err := installFiles([]installFile{{label: label, path: resolveTarget(path), data: data, perm: 0o644, inPlaceOK: true}})
+	return err
+}
+
 // writeTemp writes data to a new temporary file in the directory of path,
-// with mode perm, and syncs it to disk.
-func writeTemp(path string, data []byte, perm os.FileMode) (string, error) {
+// with mode perm, and syncs it to disk. old describes the file it will
+// replace (nil when there is none), whose owner and group it takes over;
+// failing to is an error only with needOwner.
+func writeTemp(path string, data []byte, perm os.FileMode, old os.FileInfo, needOwner bool) (string, error) {
 	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".tmp-*")
 	if err != nil {
 		return "", err
@@ -273,6 +314,11 @@ func writeTemp(path string, data []byte, perm os.FileMode) (string, error) {
 		_ = f.Close()
 		_ = os.Remove(name)
 		return "", err
+	}
+	if old != nil {
+		if err := copyOwner(f, old); err != nil && needOwner {
+			return fail(err)
+		}
 	}
 	if err := f.Chmod(perm); err != nil {
 		return fail(err)
@@ -288,6 +334,34 @@ func writeTemp(path string, data []byte, perm os.FileMode) (string, error) {
 		return "", err
 	}
 	return name, nil
+}
+
+// keepAside keeps the private key at path under a new name next to it
+// (<path>.bak, <path>.bak2, ...), readable only by the owner, and returns
+// that name. path itself stays until something is renamed over it.
+func keepAside(path string) (string, error) {
+	for i := 1; ; i++ {
+		bak := path + ".bak"
+		if i > 1 {
+			bak += strconv.Itoa(i)
+		}
+		err := os.Link(path, bak)
+		if errors.Is(err, os.ErrExist) {
+			continue
+		}
+		if err != nil {
+			// No hard links here: copy instead.
+			data, readErr := os.ReadFile(path)
+			if readErr != nil {
+				return "", readErr
+			}
+			if err = writeNewPrivateKey(bak, data); errors.Is(err, os.ErrExist) {
+				continue
+			}
+			return bak, err
+		}
+		return bak, nil
+	}
 }
 
 // writeNewPrivateKey writes a private key to path, which must not exist
