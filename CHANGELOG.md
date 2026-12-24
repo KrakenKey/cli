@@ -6,6 +6,10 @@ Notable changes to the KrakenKey CLI. Format follows [Keep a Changelog](https://
 
 ## [Unreleased]
 
+---
+
+## [v0.9.2] — 2026-12-24
+
 ### Fixed
 - `cert renew --if-due --wait` left an outdated certificate on disk when KrakenKey had already renewed it on its own, or when an earlier run stopped before its renewal finished: every later run said "not due", exited 0 and wrote nothing, until the old certificate expired. A run that is not due now compares the output files with KrakenKey's current certificate and saves the certificate, chain and full chain that are missing or outdated. It creates files named with `--out`, `--chain-out` and `--fullchain-out`, and only updates default files that exist. It writes nothing and exits 1 if the certificate is for another private key than the one in place or a file also holds a private key, and leaves files that are newer than KrakenKey's certificate alone. With `--output json`, `savedFiles` lists the files written. The same applies to `--new-key --if-due`. If you use the cron job or systemd timer from the README, upgrade, or add the `cert download` commands from "CLI v0.9.1 and older" in the README.
 - Waiting for a certificate (`--wait`) no longer stops at the first request that gets no answer, a rate limit or a server error. It tries again until `--poll-timeout`.
