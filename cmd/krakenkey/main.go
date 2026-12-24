@@ -657,7 +657,7 @@ func runCert(ctx context.Context, client *api.Client, printer *output.Printer, c
 			pollInterval = 15 * time.Second
 			pollTimeout  = 10 * time.Minute
 		)
-		fs.BoolVar(&ifDue, "if-due", false, "Only renew if the certificate is inside the plan's renewal window and not already renewing; otherwise exit 0 (safe for cron/systemd timers). With --wait, a renewal already running is waited for")
+		fs.BoolVar(&ifDue, "if-due", false, "Only renew if the certificate is inside the plan's renewal window and not already renewing; otherwise exit 0 (safe for cron/systemd timers). With --wait, a renewal already running is waited for, and files that don't hold the current certificate are updated even when nothing is due")
 		fs.BoolVar(&newKey, "new-key", false, "Renew with a newly generated private key instead of the current one; the key is installed at --key-out together with the renewed certificate once the renewal succeeded. Requires --wait")
 		fs.StringVar(&keyType, "key-type", csr.DefaultKeyType, "Key type for --new-key: "+strings.Join(csr.KeyTypes, ", "))
 		fs.StringVar(&keyOut, "key-out", "", "Private key path for --new-key; the new key replaces the key there (default: ./<cn>.key)")

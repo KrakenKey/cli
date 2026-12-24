@@ -2,8 +2,8 @@ package cert
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"os"
 
 	"github.com/krakenkey/cli/internal/api"
 	"github.com/krakenkey/cli/internal/output"
@@ -15,31 +15,6 @@ type certOutputs struct {
 	Out          string
 	ChainOut     string
 	FullchainOut string
-}
-
-// saveIssuedCert writes the leaf certificate, the intermediate chain and the
-// full chain of an issued certificate to disk; see saveChainFiles for how a
-// missing chain is handled. It is shared by `cert issue`, `cert submit`,
-// `cert renew` and `cert retry` so all of them write the same files once the
-// certificate is ready. base names the default files when a path is empty.
-func saveIssuedCert(ctx context.Context, client *api.Client, printer *output.Printer, c *api.TlsCert, base string, paths certOutputs) error {
-	if c.CrtPem == "" {
-		return nil
-	}
-
-	resolved := paths.withDefaults(base)
-	if err := os.WriteFile(resolved.Out, []byte(c.CrtPem), 0o644); err != nil {
-		return fmt.Errorf("write certificate: %w", err)
-	}
-	printer.Info("Certificate saved to %s", resolved.Out)
-
-	return saveChainFiles(ctx, client, printer, c, chainOutputs{
-		CertOut:            resolved.Out,
-		ChainOut:           resolved.ChainOut,
-		FullchainOut:       resolved.FullchainOut,
-		ChainRequested:     paths.ChainOut != "",
-		FullchainRequested: paths.FullchainOut != "",
-	})
 }
 
 // withDefaults fills in the default ./<base>.crt, ./<base>.chain.crt and
@@ -57,17 +32,90 @@ func (p certOutputs) withDefaults(base string) certOutputs {
 	return p
 }
 
-// writePrivateKey writes a PEM private key readable only by the owner. The
-// mode is set explicitly so that an existing file with broader permissions
-// is tightened too (os.WriteFile keeps the mode of an existing file).
-func writePrivateKey(path string, pemData []byte) error {
-	if err := os.WriteFile(path, pemData, 0o600); err != nil {
-		return fmt.Errorf("write private key: %w", err)
+// resolved returns the paths with symlinks followed (see resolveTarget).
+func (p certOutputs) resolved() certOutputs {
+	return certOutputs{
+		Out:          resolveTarget(p.Out),
+		ChainOut:     resolveTarget(p.ChainOut),
+		FullchainOut: resolveTarget(p.FullchainOut),
 	}
-	if err := os.Chmod(path, 0o600); err != nil {
-		return fmt.Errorf("set private key permissions: %w", err)
+}
+
+// saveIssuedCert writes the leaf certificate, the intermediate chain and the
+// full chain of an issued certificate to disk. It is shared by `cert issue`,
+// `cert submit`, `cert renew` and `cert retry` so all of them write the same
+// files once the certificate is ready. base names the default files when a
+// path is empty.
+//
+// A chain file the user asked for (asked has its path) that cannot be
+// written is an error, so scripts that deploy the full chain do not carry on
+// with a missing or stale file. The error says the leaf was saved and how to
+// fetch the chain later. A chain file that was not asked for only produces a
+// warning.
+func saveIssuedCert(ctx context.Context, client *api.Client, printer *output.Printer, c *api.TlsCert, base string, asked certOutputs) error {
+	if c.CrtPem == "" {
+		return nil
 	}
-	return nil
+	paths := asked.withDefaults(base)
+	target := paths.resolved()
+
+	var missing []error
+	required := []installFile{certFile("Certificate", target.Out, c.CrtPem)}
+	var optional []installFile
+	add := func(f installFile, asked bool) {
+		if asked {
+			required = append(required, f)
+		} else {
+			optional = append(optional, f)
+		}
+	}
+
+	if c.ChainPem != "" {
+		add(certFile("Chain", target.ChainOut, c.ChainPem), asked.ChainOut != "")
+	} else if asked.ChainOut != "" {
+		missing = append(missing, chainNotSavedError(c.ID, paths.Out, "intermediate chain", FormatChain, paths.ChainOut,
+			errors.New("the API returned no intermediate chain")))
+	}
+
+	chain, err := client.GetCertChain(ctx, c.ID)
+	switch {
+	case err == nil:
+		add(certFile("Full chain", target.FullchainOut, chain.FullChainPem), asked.FullchainOut != "")
+	case asked.FullchainOut != "":
+		missing = append(missing, chainNotSavedError(c.ID, paths.Out, "full chain", FormatFullchain, paths.FullchainOut, err))
+	default:
+		printer.Warn("full chain not saved, could not fetch it: %s. Run `krakenkey cert download %d --format %s` to fetch it later",
+			err, c.ID, FormatFullchain)
+	}
+
+	if _, err := installFiles(required); err != nil {
+		return err
+	}
+	printSaved(printer, required)
+	for _, f := range optional {
+		if _, err := installFiles([]installFile{f}); err != nil {
+			printer.Warn("%s not saved: %s", f.label, err)
+			continue
+		}
+		printSaved(printer, []installFile{f})
+	}
+	return errors.Join(missing...)
+}
+
+// certFile is a certificate file for installFiles.
+func certFile(label, path, pemData string) installFile {
+	return installFile{label: label, path: path, data: []byte(pemData), perm: 0o644, inPlaceOK: true}
+}
+
+func printSaved(printer *output.Printer, files []installFile) {
+	for _, f := range files {
+		printer.Info("%s saved to %s", f.label, f.path)
+	}
+}
+
+func chainNotSavedError(id int, certOut, what, format, path string, cause error) error {
+	return fmt.Errorf("certificate %d was saved to %s, but the %s was not: %w. Run `krakenkey cert download %d --format %s --out %s` to fetch it later",
+		id, certOut, what, cause, id, format, path)
 }
 
 // applyAutoRenew sets the auto-renew preference on a newly submitted

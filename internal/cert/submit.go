@@ -53,7 +53,7 @@ func RunSubmit(ctx context.Context, client *api.Client, printer *output.Printer,
 		return failedError(cert, "certificate issuance failed")
 	}
 
-	if err := saveIssuedCert(ctx, client, printer, cert, cnFromCert(cert), certOutputs{
+	if err := saveIssuedCert(ctx, client, printer, cert, fileBase(cert), certOutputs{
 		Out:          opts.Out,
 		ChainOut:     opts.ChainOut,
 		FullchainOut: opts.FullchainOut,

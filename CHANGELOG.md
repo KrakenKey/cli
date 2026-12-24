@@ -6,6 +6,14 @@ Notable changes to the KrakenKey CLI. Format follows [Keep a Changelog](https://
 
 ## [Unreleased]
 
+### Fixed
+- `cert renew --if-due --wait` left an outdated certificate on disk when KrakenKey had already renewed it on its own, or when an earlier run stopped before its renewal finished: every later run said "not due", exited 0 and wrote nothing, until the old certificate expired. A run that is not due now compares the output files with KrakenKey's current certificate and saves the certificate, chain and full chain that are missing or outdated. It creates files named with `--out`, `--chain-out` and `--fullchain-out`, and only updates default files that exist. It writes nothing and exits 1 if the certificate is for another private key than the one in place or a file also holds a private key, and leaves files that are newer than KrakenKey's certificate alone. With `--output json`, `savedFiles` lists the files written. The same applies to `--new-key --if-due`. If you use the cron job or systemd timer from the README, upgrade, or add the `cert download` commands from "CLI v0.9.1 and older" in the README.
+- Waiting for a certificate (`--wait`) no longer stops at the first request that gets no answer, a rate limit or a server error. It tries again until `--poll-timeout`.
+- `cert issue` replaced an existing private key before KrakenKey had accepted the request, so a refused request left a key that didn't match the certificate, and the old key was gone. An existing key now stays until the request is accepted. With `--wait`, the new key is installed together with its certificate; if that doesn't finish, the error shows the command that does. Without `--wait`, the old key is kept as `<key-out>.bak`.
+- `cert renew --wait` and `cert retry --wait` check that the certificate fits the private key in place before they replace a certificate for another key. They write nothing when a certificate was revoked while they waited.
+- Certificate files are written to a temporary file and renamed into place, so a full disk or a crash can't leave a cut-off file. If one of the files you named can't be written, none is replaced. Permissions, owner, group and symlinks are kept.
+- Default file names use the certificate ID when the common name the API returns is not a plain host name, so they always stay in the working directory.
+
 ### Build
 - Built with Go 1.27.5 (was 1.26.12)
 - Releases can be cut from the Actions tab: the new `Cut release` workflow checks the version, changelog and CI result, tags `main` and starts the release workflow on the tag. Pushing a tag still works.

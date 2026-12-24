@@ -172,6 +172,8 @@ krakenkey cert delete <id>                          Delete a certificate (failed
 | `--poll-interval` | `15s` | How often to poll for status |
 | `--poll-timeout` | `10m` | Maximum time to wait |
 
+If a private key already exists at `--key-out`, it is not touched until KrakenKey has accepted the request, so a refused request (over a plan limit, for example) doesn't break a running server. With `--wait`, the new key is kept in `<key-out>.pending` and installed together with the certificate, chain, full chain and CSR once the certificate is issued. If that doesn't finish, the old files stay in place and the error shows the command that installs the new key and certificate later. Without `--wait`, the new key is installed as soon as the request is accepted, and the old one is kept as `<key-out>.bak`.
+
 `cert submit` flags:
 
 | Flag | Default | Description |
@@ -201,7 +203,9 @@ krakenkey cert delete <id>                          Delete a certificate (failed
 | `--poll-interval` | `15s` | How often to poll for status |
 | `--poll-timeout` | `10m` | Maximum time to wait |
 
-Renewal reuses the certificate's original CSR, so the existing private key stays valid (use `--new-key` to change it). With `--wait`, the renewed certificate, chain and full chain are written to the output paths once the renewal finishes, replacing any files already there. With `--if-due`, a certificate outside the renewal window is left alone and nothing is written. Without `--wait`, nothing is written; use `cert download` once the status is back to `issued`.
+Renewal reuses the certificate's original CSR, so the existing private key stays valid (use `--new-key` to change it). With `--wait`, the renewed certificate, chain and full chain are written to the output paths once the renewal finishes, replacing any files already there. With `--if-due`, a certificate outside the renewal window is not renewed, and `--wait` then only brings files up to date that don't hold KrakenKey's current certificate (see [Scheduled renewals](#scheduled-renewals)). Without `--wait`, nothing is written; use `cert download` once the status is back to `issued`.
+
+Before it replaces a certificate, the CLI checks that the new one uses the same private key as the one in the file, or the key next to it (`example.key` for `example.crt`). If it doesn't, for example because the certificate was moved to a new key on another machine, nothing is written and the command exits 1. Files are written next to the old ones first and then renamed into place, so a full disk or a crash doesn't leave half a certificate.
 
 If the renewal fails, `--wait` writes nothing and exits 1 with the reason. On newer APIs a renewal that fails while the current certificate is still valid leaves that certificate in place: the status goes back to `issued` with the old certificate, and the API records when the renewal failed (`renewalFailedAt`) and why (`failureReason`). The CLI reports that as a failure, not as a renewal:
 
@@ -233,7 +237,7 @@ When something goes wrong, the old key and certificate stay in place:
 | What happened | Pending key | What to do |
 |---|---|---|
 | The API refused the renewal (for example `409` because a renewal is already running, or a CSR error) | Removed | Run the command again later |
-| `--if-due` and the certificate is not due | Removed | Nothing; the command exits 0 |
+| `--if-due` and the certificate is not due | Removed | Nothing; the command exits 0. If the certificate files are out of date and KrakenKey's certificate uses the key at `--key-out`, they are updated. If it uses another key, the command exits 1: run it without `--if-due` to renew with a new key now |
 | The renewal failed and KrakenKey kept the current certificate (`renewalFailedAt`) | Removed: KrakenKey also put back the old CSR | Fix the cause and run the command again |
 | The renewal failed and the certificate is `failed` (it had already expired) | Kept: KrakenKey keeps the new CSR | Fix the cause, run `krakenkey cert retry <id>`, then run the command again |
 | `--poll-timeout` ran out, the command was interrupted, or the answer to the renew request was lost | Kept: the renewal may still finish with the new key | Run the command again |
@@ -242,7 +246,7 @@ Running the same command again finishes an earlier run that left `<key-out>.pend
 
 A renewal that has to wait for a free slot (the plan's concurrent pending limit) is accepted with `queued`; the CLI prints a note and keeps waiting up to `--poll-timeout`.
 
-`--new-key` works with `--if-due`, so a scheduled job can move to a new key at the next renewal that is due. A not-due run removes the new key and changes nothing. If a renewal is already running (started by KrakenKey or another job), it does not use the new key: the CLI drops the new key, waits for that renewal, and saves its certificate only if it uses the key already at `--key-out` (otherwise it exits 1 and writes nothing). Run the command again later to move to a new key.
+`--new-key` works with `--if-due`, so a scheduled job can move to a new key at the next renewal that is due. A not-due run removes the new key and leaves the key at `--key-out` in place. If a renewal is already running (started by KrakenKey or another job), it does not use the new key: the CLI drops the new key, waits for that renewal, and saves its certificate only if it uses the key already at `--key-out` (otherwise it exits 1 and writes nothing). Run the command again later to move to a new key.
 
 Without `--if-due`, `--new-key` always renews, even when the certificate is far from expiry.
 
@@ -426,13 +430,27 @@ docker run --rm \
 
 ## Scheduled renewals
 
-`cert renew` on its own always renews. Renewals don't count toward your plan's monthly certificate limit, but each one places an order with the CA and uses the renewal rate limit. For cron jobs and systemd timers use `--if-due`: the API renews only when the certificate is inside your plan's renewal window (10 days on Starter, 30 days on paid plans). Otherwise nothing happens and the command exits 0 with:
+`cert renew` on its own always renews. Renewals don't count toward your plan's monthly certificate limit, but each one places an order with the CA and uses the renewal rate limit. For cron jobs and systemd timers use `--if-due`: the API renews only when the certificate is inside your plan's renewal window (10 days on Starter, 30 days on paid plans). Otherwise it is not renewed, and the command exits 0 with:
 
 ```
 • Certificate 42 is not due for renewal (expires 2026-12-01, renewal window 30 days)
 ```
 
-With `--output json` it prints the API response instead, e.g. `{"id":42,"status":"issued","skipped":true,"reason":"not_due","expiresAt":"...","renewalWindowDays":30}`; a renewal that went ahead has `"skipped": false`. A certificate that is not due is never polled, even with `--wait`.
+With `--output json` it prints the API response instead, e.g. `{"id":42,"status":"issued","skipped":true,"reason":"not_due","expiresAt":"...","renewalWindowDays":30}`; a renewal that went ahead has `"skipped": false`.
+
+"Not due" doesn't mean that your files are current: KrakenKey also renews certificates on its own, and an earlier run may have stopped before its renewal finished. So with `--wait`, a run that is not due compares the output files with KrakenKey's current certificate, and saves it if they are missing or outdated (since v0.9.2; see [older versions](#cli-v091-and-older)):
+
+```
+• Certificate 42 is not due for renewal (expires 2027-03-01, renewal window 30 days)
+• Certificate saved to /etc/ssl/krakenkey/example.crt
+• Full chain saved to /etc/ssl/krakenkey/example.fullchain.crt
+✓ Updated the certificate files: they were missing or did not hold the current certificate (expires 2027-03-01)
+```
+
+- Files you name with `--out`, `--chain-out` and `--fullchain-out` are created if they don't exist. The default `./<cn>.crt` files are only updated.
+- A certificate for another private key is not installed: the command exits 1 and changes nothing. The same goes for a file that also holds a private key.
+- If the certificate in a file is newer than KrakenKey's, the files are left as they are, with a warning.
+- With `--output json`, the files written are listed in `savedFiles`.
 
 After a failed renewal, the API keeps skipping `--if-due` runs as `not_due` for about a day, so a timer doesn't place an order on every run. The note then says when it tries again, and the JSON adds `retryAfter`:
 
@@ -446,11 +464,11 @@ When a renewal is already running or waiting for a free slot (started by KrakenK
 • A renewal of certificate 42 is already running; not starting another
 ```
 
-With `--wait` it waits for that renewal instead, honoring `--poll-timeout`, and then saves the certificate or reports the failure the same way as for a renewal it started (with `--output json` it then prints the certificate). Both skips exit 0.
+With `--wait` it waits for that renewal instead, honoring `--poll-timeout`, and then saves the certificate or reports the failure the same way as for a renewal it started (with `--output json` it then prints the certificate). Both skips exit 0. While it waits, a request that gets no answer or a server error is tried again until `--poll-timeout`.
 
 `--if-due` needs an API that supports it. An older API ignores the option and renews anyway; the CLI then prints a note saying the API did not report whether the certificate was due.
 
-Pass explicit output paths: with `--wait`, a renewal that goes ahead (or one already running) writes the new certificate files, and the default `./<cn>.crt` paths depend on the working directory, which differs between cron and systemd. A skipped renewal writes nothing.
+Pass explicit output paths: with `--wait`, a renewal that goes ahead (or one already running) writes the new certificate files, and the default `./<cn>.crt` paths depend on the working directory, which differs between cron and systemd.
 
 cron (daily at 03:17, in the crontab of a user who has run `krakenkey auth login`):
 
@@ -488,6 +506,18 @@ WantedBy=timers.target
 ```
 
 `/etc/krakenkey/env` holds `KK_API_KEY=kk_...` and should be readable only by root. Enable with `systemctl enable --now krakenkey-renew.timer`.
+
+### CLI v0.9.1 and older
+
+Up to v0.9.1, a run that is not due writes nothing. If KrakenKey renewed the certificate first (it does so on its own unless auto-renew is off), the files keep the old certificate until it expires. Upgrade, or download the current certificate after each run:
+
+```bash
+krakenkey cert renew 42 --if-due --wait --out /etc/ssl/krakenkey/example.crt --fullchain-out /etc/ssl/krakenkey/example.fullchain.crt \
+  && krakenkey cert download 42 --out /etc/ssl/krakenkey/example.crt \
+  && krakenkey cert download 42 --format fullchain --out /etc/ssl/krakenkey/example.fullchain.crt
+```
+
+In a systemd unit, add the two `cert download` commands as `ExecStartPost=` lines before the reload. This also works with newer versions, but `cert download` doesn't check the private key.
 
 ## CSR generation
 

@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -32,6 +31,26 @@ func cnFromCert(c *api.TlsCert) string {
 		}
 	}
 	return strconv.Itoa(c.ID)
+}
+
+// fileBase returns the name default output files start with: the common
+// name, or the certificate ID when the name the API returned is not a plain
+// host name. It ends up in a file path, so it must not contain a path
+// separator or point to another directory.
+func fileBase(c *api.TlsCert) string {
+	name := cnFromCert(c)
+	if name == "" || name[0] == '.' || name[0] == '-' {
+		return strconv.Itoa(c.ID)
+	}
+	for _, r := range name {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+		case r == '.', r == '-', r == '_', r == '*':
+		default:
+			return strconv.Itoa(c.ID)
+		}
+	}
+	return name
 }
 
 // RunList lists certificates, optionally filtered by status.
@@ -202,11 +221,11 @@ func RunDownload(ctx context.Context, client *api.Client, printer *output.Printe
 		default:
 			suffix = ".crt"
 		}
-		outPath = cnFromCert(c) + suffix
+		outPath = fileBase(c) + suffix
 	}
 
-	if err := os.WriteFile(outPath, []byte(pemData), 0o644); err != nil {
-		return fmt.Errorf("write certificate: %w", err)
+	if err := saveFile("Certificate", outPath, []byte(pemData)); err != nil {
+		return err
 	}
 
 	printer.JSON(map[string]string{"path": outPath, "format": format})
@@ -236,12 +255,19 @@ type RenewOptions struct {
 	PollTimeout  time.Duration
 }
 
+// outputs returns the output paths as given.
+func (o RenewOptions) outputs() certOutputs {
+	return certOutputs{Out: o.Out, ChainOut: o.ChainOut, FullchainOut: o.FullchainOut}
+}
+
 // RunRenew triggers manual renewal. With opts.Wait it polls until the renewal
 // finishes and saves the renewed certificate, chain and full chain the same
 // way `cert issue --wait` does. With opts.IfDue a certificate outside the
-// renewal window is left alone and nothing is polled or saved; a certificate
-// that is already renewing is not renewed again, but with opts.Wait the
-// command waits for that renewal like one it started.
+// renewal window is not renewed; with opts.Wait as well, the output files
+// are then brought up to date if they don't hold KrakenKey's current
+// certificate (see updateFiles). A certificate that is already renewing is
+// not renewed again, but with opts.Wait the command waits for that renewal
+// like one it started.
 func RunRenew(ctx context.Context, client *api.Client, printer *output.Printer, id int, opts RenewOptions) error {
 	if opts.NewKey {
 		return runRenewNewKey(ctx, client, printer, id, opts)
@@ -257,7 +283,13 @@ func RunRenew(ctx context.Context, client *api.Client, printer *output.Printer, 
 	if resp.WasSkipped() {
 		if resp.Reason != api.RenewSkipInProgress {
 			printer.Info("%s", notDueMessage(resp))
-			printer.JSON(resp)
+			var saved []string
+			if opts.Wait {
+				if saved, err = updateFiles(ctx, client, printer, id, opts.outputs(), nil); err != nil {
+					return fmt.Errorf("certificate %d is not due for renewal, but %w", id, err)
+				}
+			}
+			printer.JSON(skippedRenewal{RenewResponse: resp, SavedFiles: saved})
 			return nil
 		}
 		printer.Info("%s", inProgressMessage(resp, opts.Wait))
@@ -287,11 +319,7 @@ func RunRenew(ctx context.Context, client *api.Client, printer *output.Printer, 
 		return renewalFailedError(cert, "renewal failed for certificate %d", id)
 	}
 
-	if err := saveIssuedCert(ctx, client, printer, cert, cnFromCert(cert), certOutputs{
-		Out:          opts.Out,
-		ChainOut:     opts.ChainOut,
-		FullchainOut: opts.FullchainOut,
-	}); err != nil {
+	if err := saveRenewedCert(ctx, client, printer, cert, "renewed", opts.outputs()); err != nil {
 		return err
 	}
 
@@ -429,7 +457,7 @@ func RunRetry(ctx context.Context, client *api.Client, printer *output.Printer, 
 		return renewalFailedError(cert, "renewal failed again for certificate %d after retry", id)
 	}
 
-	if err := saveIssuedCert(ctx, client, printer, cert, cnFromCert(cert), certOutputs{
+	if err := saveRenewedCert(ctx, client, printer, cert, "issued", certOutputs{
 		Out:          opts.Out,
 		ChainOut:     opts.ChainOut,
 		FullchainOut: opts.FullchainOut,
@@ -477,6 +505,9 @@ func failedError(c *api.TlsCert, format string, args ...any) error {
 
 // PollUntilDone polls GET /certs/:id until the cert reaches a terminal state
 // (issued, failed, revoked) or pollTimeout is exceeded.
+// A poll that gets no answer, is rate limited or hits a server error does
+// not end the wait: the certificate is still being worked on, so it asks
+// again at the next interval.
 // It displays a spinner with status and elapsed time on stderr.
 func PollUntilDone(ctx context.Context, client *api.Client, printer *output.Printer, certID int, pollInterval, pollTimeout time.Duration) (*api.TlsCert, error) {
 	start := time.Now()
@@ -488,18 +519,31 @@ func PollUntilDone(ctx context.Context, client *api.Client, printer *output.Prin
 	tick := time.NewTicker(pollInterval)
 	defer tick.Stop()
 
+	var lastErr error
 	for {
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		case <-deadline:
+			if lastErr != nil {
+				return nil, fmt.Errorf("timed out after %s waiting for certificate %d; the last check failed: %w", pollTimeout, certID, lastErr)
+			}
 			return nil, fmt.Errorf("timed out after %s waiting for certificate %d", pollTimeout, certID)
 		case <-tick.C:
 			c, err := client.GetCert(ctx, certID)
-			if err != nil {
-				return nil, err
-			}
 			elapsed := time.Since(start).Round(time.Second)
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			if err != nil {
+				if !temporary(err) {
+					return nil, err
+				}
+				lastErr = err
+				spinner.UpdateMsg(fmt.Sprintf("Waiting for certificate %d [no answer, trying again] %s", certID, elapsed))
+				continue
+			}
+			lastErr = nil
 			spinner.UpdateMsg(fmt.Sprintf("Waiting for certificate %d [%s] %s", certID, c.Status, elapsed))
 
 			if terminalStatuses[c.Status] {
@@ -507,4 +551,16 @@ func PollUntilDone(ctx context.Context, client *api.Client, printer *output.Prin
 			}
 		}
 	}
+}
+
+// temporary reports whether a request that failed with err may work a moment
+// later: no answer, a rate limit or a server error.
+func temporary(err error) bool {
+	var (
+		network *api.ErrNetwork
+		limited *api.ErrRateLimit
+		apiErr  *api.APIError
+	)
+	return errors.As(err, &network) || errors.As(err, &limited) ||
+		(errors.As(err, &apiErr) && apiErr.StatusCode >= 500)
 }
