@@ -44,6 +44,32 @@ sudo dnf install ./krakenkey_*_linux_amd64.rpm
 
 Replace `amd64` with `arm64` on ARM machines. `checksums.txt` in the release covers the packages too. Remove with `sudo apt remove krakenkey` or `sudo dnf remove krakenkey`.
 
+**Check the signature** (releases after v0.9.2):
+
+Each release has a `checksums.txt` covering its archives and packages, and `checksums.txt.sigstore.json`, a [Sigstore](https://www.sigstore.dev/) signature for the checksums made by this repository's release workflow. There is no long-lived signing key: the signature is tied to the workflow and the tag it ran for. Verifying needs [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) v3 or later.
+
+```bash
+VERSION=X.Y.Z   # the release, without the leading v
+OS=linux        # linux or darwin
+ARCH=amd64      # amd64 or arm64
+ARCHIVE="krakenkey_${VERSION}_${OS}_${ARCH}.tar.gz"
+BASE="https://github.com/KrakenKey/cli/releases/download/v${VERSION}"
+curl -fsSLO "${BASE}/${ARCHIVE}"
+curl -fsSLO "${BASE}/checksums.txt"
+curl -fsSLO "${BASE}/checksums.txt.sigstore.json"
+
+# 1. checksums.txt was signed by the release workflow for this tag
+cosign verify-blob checksums.txt \
+  --bundle checksums.txt.sigstore.json \
+  --certificate-identity "https://github.com/KrakenKey/cli/.github/workflows/release.yaml@refs/tags/v${VERSION}" \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+
+# 2. the archive matches checksums.txt (on macOS use: shasum -a 256 -c)
+grep " ${ARCHIVE}\$" checksums.txt | sha256sum -c
+```
+
+For a package, set `ARCHIVE` to its file name, for example `krakenkey_${VERSION}_linux_amd64.deb`; for Windows, to `krakenkey_${VERSION}_windows_amd64.zip`.
+
 **go install**:
 
 ```bash
