@@ -6,6 +6,9 @@ Notable changes to the KrakenKey CLI. Format follows [Keep a Changelog](https://
 
 ## [Unreleased]
 
+### Added
+- Releases are signed. `checksums.txt.sigstore.json` is a Sigstore signature for `checksums.txt`, made by the release workflow without a stored key. The README shows how to check it with cosign.
+
 ---
 
 ## [v0.9.2] — 2026-12-24
